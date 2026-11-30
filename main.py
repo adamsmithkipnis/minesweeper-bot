@@ -34,6 +34,7 @@ import bluesky
 import config
 import db
 import game
+import quips
 import renderer
 import solver
 import votes
@@ -252,6 +253,9 @@ def build_turn_text(state: game.GameState, coord: str, vote, source: str,
                      [(caller.handle, caller.did)] if caller else [])
     if note and len("\n".join(lines + [note]) + f"\n\n{ask}") <= bluesky.POST_LIMIT:
         lines.append(note)
+    quip = quips.pick(coord)
+    if quip and len("\n".join(lines + [quip]) + f"\n\n{ask}") <= bluesky.POST_LIMIT:
+        lines.append(quip)
     return _with_tags("\n".join(lines) + f"\n\n{ask}")
 
 
@@ -1362,6 +1366,13 @@ def build_knockout_turn_text(state: game.GameState, plays: list,
     note = _tag_note(body, [(p.handle, p.did) for p in plays])
     if note and len(f"{body}\n{note}\n\n{ask}") <= bluesky.POST_LIMIT:
         body = f"{body}\n{note}"
+    # A soundalike square gets its joke, after everything that matters.
+    # Safe squares first: the joke is for the square the board opened.
+    quip = quips.first_quip(
+        [p.coord for p in plays if p.result == game.SAFE]
+        + [p.coord for p in plays if p.result != game.SAFE])
+    if quip and len(f"{body}\n{quip}\n\n{ask}") <= bluesky.POST_LIMIT:
+        body = f"{body}\n{quip}"
     return _with_tags(f"{body}\n\n{ask}")
 
 
