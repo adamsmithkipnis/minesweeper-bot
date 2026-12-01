@@ -253,9 +253,6 @@ def build_turn_text(state: game.GameState, coord: str, vote, source: str,
                      [(caller.handle, caller.did)] if caller else [])
     if note and len("\n".join(lines + [note]) + f"\n\n{ask}") <= bluesky.POST_LIMIT:
         lines.append(note)
-    quip = quips.pick(coord)
-    if quip and len("\n".join(lines + [quip]) + f"\n\n{ask}") <= bluesky.POST_LIMIT:
-        lines.append(quip)
     return _with_tags("\n".join(lines) + f"\n\n{ask}")
 
 
@@ -472,12 +469,30 @@ def build_knockout_credit_reply(state: game.GameState, play,
         if capped_move(state, play.points):
             scored += ", the most one move scores on the big board"
     welcome = f"\n\n{build_welcome_line()}" if first_move else ""
+    head = _with_quip(head, play.coord,
+                      f"\n{scored}\nThis board: {this_board}\n"
+                      f"All time: {all_time}{welcome}")
     return _with_tags(
         f"{head}\n{scored}\n"
         f"This board: {this_board}\n"
         f"All time: {all_time}"
         f"{welcome}",
         tags=[config.REPLY_HASHTAG])
+
+
+def _with_quip(head: str, coord: str, rest: str) -> str:
+    """`head` plus the square's soundalike line, when the reply has room.
+
+    The joke lives in the reply, not the board post, so the player sees it
+    answer their own move — and when several soundalike squares open on one
+    turn, each player gets their own. It goes straight under the line naming
+    the square, and only while the whole reply still fits: the score always
+    wins.
+    """
+    quip = quips.pick(coord)
+    if quip and len(f"{head}\n{quip}{rest}") <= bluesky.POST_LIMIT:
+        return f"{head}\n{quip}"
+    return head
 
 
 # A move whose cell an earlier move's cascade opened first was still the
@@ -621,9 +636,12 @@ def build_credit_reply(state: game.GameState, coord: str, vote,
         outcome = f"and it {_outcome_phrase(state, coord)}."
     scored = f"+{_plural(points, 'point')}\n" if points else ""
     welcome = f"\n\n{build_welcome_line()}" if first_move else ""
-    return _with_tags(
+    head = _with_quip(
         f"🎯 Your call. We opened {coord} on turn {state.turn_number} "
-        f"{outcome}\n\n"
+        f"{outcome}", coord,
+        f"\n\n{scored}This game: {this_game}\nAll time: {all_time}{welcome}")
+    return _with_tags(
+        f"{head}\n\n"
         f"{scored}"
         f"This game: {this_game}\n"
         f"All time: {all_time}"
@@ -1366,13 +1384,6 @@ def build_knockout_turn_text(state: game.GameState, plays: list,
     note = _tag_note(body, [(p.handle, p.did) for p in plays])
     if note and len(f"{body}\n{note}\n\n{ask}") <= bluesky.POST_LIMIT:
         body = f"{body}\n{note}"
-    # A soundalike square gets its joke, after everything that matters.
-    # Safe squares first: the joke is for the square the board opened.
-    quip = quips.first_quip(
-        [p.coord for p in plays if p.result == game.SAFE]
-        + [p.coord for p in plays if p.result != game.SAFE])
-    if quip and len(f"{body}\n{quip}\n\n{ask}") <= bluesky.POST_LIMIT:
-        body = f"{body}\n{quip}"
     return _with_tags(f"{body}\n\n{ask}")
 
 

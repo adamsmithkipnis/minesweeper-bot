@@ -60,52 +60,79 @@ class Picking(unittest.TestCase):
         seen = {quips.pick("F1", rng) for _ in range(200)}
         self.assertEqual(seen, set(quips.QUIPS["F1"]))
 
-    def test_first_quip_skips_plain_squares(self):
-        self.assertIn(quips.first_quip(["D4", "E5", "K9"]), quips.QUIPS["K9"])
-        self.assertEqual(quips.first_quip(["D4", "E5"]), "")
+
+class _Vote:
+    caller = None
+
+
+def _any_quip(text):
+    return [line for lines in quips.QUIPS.values() for line in lines
+            if line in text]
 
 
 @unittest.skipUnless(HAS_PILLOW, "Pillow not installed (use .venv/bin/python)")
-class InThePost(unittest.TestCase):
+class InTheReply(unittest.TestCase):
+    """The quip answers the player's own move, never the board post."""
+
     def setUp(self):
         quips._last.clear()
         self.state = game.new_game(1, rng=random.Random(5), mine_budget=2)
         self.state.turn_number = 7
 
-    def has_quip(self, text, coord):
-        return any(line in text for line in quips.QUIPS[coord])
+    def play(self, coord, did="did:a", result=game.SAFE):
+        return main.Play(did, f"{did[4:]}.bsky.social", coord, result, 3,
+                         reply_uri=f"at://{did}/x", reply_cid="c")
 
-    def test_voting_turn_carries_the_quip(self):
-        text = main.build_turn_text(self.state, "C4", None, "bot")
-        self.assertTrue(self.has_quip(text, "C4"), text)
+    def test_the_board_post_never_carries_one(self):
+        """Live on 29 Nov: the joke read as part of the next board."""
+        voting = main.build_turn_text(self.state, "C4", None, "bot")
+        knockout = main.build_knockout_turn_text(
+            self.state, [self.play("K9"), self.play("C4", "did:b")])
+        self.assertEqual(_any_quip(voting), [], voting)
+        self.assertEqual(_any_quip(knockout), [], knockout)
+
+    def test_voting_caller_gets_the_quip(self):
+        text = main.build_credit_reply(self.state, "C4", _Vote(), 5, 5, 50)
+        self.assertTrue(set(_any_quip(text)) & set(quips.QUIPS["C4"]), text)
+        self.assertIn("+5 points", text)
         self.assertLessEqual(len(text), 300)
 
-    def test_a_plain_square_gets_no_extra_line(self):
-        text = main.build_turn_text(self.state, "D4", None, "bot")
-        for lines in quips.QUIPS.values():
-            for line in lines:
-                self.assertNotIn(line, text)
+    def test_each_knockout_player_gets_their_own(self):
+        b4 = main.build_knockout_credit_reply(self.state, self.play("B4"),
+                                              10, 100)
+        k9 = main.build_knockout_credit_reply(
+            self.state, self.play("K9", "did:b"), 10, 100)
+        self.assertTrue(set(_any_quip(b4)) <= set(quips.QUIPS["B4"])
+                        and _any_quip(b4), b4)
+        self.assertTrue(set(_any_quip(k9)) <= set(quips.QUIPS["K9"])
+                        and _any_quip(k9), k9)
 
-    def test_knockout_turn_carries_the_quip(self):
-        plays = [main.Play("did:a", "a.bsky.social", "D4", game.SAFE, 3),
-                 main.Play("did:b", "b.bsky.social", "B4", game.SAFE, 2)]
-        text = main.build_knockout_turn_text(self.state, plays)
-        self.assertTrue(self.has_quip(text, "B4"), text)
-        self.assertLessEqual(len(text), 300)
+    def test_the_quip_sits_under_the_move(self):
+        text = main.build_knockout_credit_reply(self.state, self.play("C4"),
+                                                10, 100)
+        lines = text.splitlines()
+        self.assertIn("C4", lines[0])
+        self.assertIn(lines[1], quips.QUIPS["C4"])
 
-    def test_the_quip_gives_way_before_the_prompt(self):
-        """A crowded turn has no room for a joke; the prompt must survive."""
-        plays = [main.Play(f"did:{i}", f"averylongplayerhandle{i}.bsky.social",
-                           "C4", game.SAFE, 9 - i) for i in range(12)]
-        text = main.build_knockout_turn_text(self.state, plays)
-        self.assertLessEqual(len(text), 300)
-        self.assertIn("min.", text)
-        self.assertIn("🏅", text)
+    def test_a_plain_square_gets_nothing(self):
+        text = main.build_knockout_credit_reply(self.state, self.play("D4"),
+                                                10, 100)
+        self.assertEqual(_any_quip(text), [])
 
-    def test_a_long_explanation_keeps_the_post_in_limits(self):
-        text = main.build_turn_text(self.state, "I8", None, "bot",
-                                    why="x " * 200)
-        self.assertLessEqual(len(text), 300)
+    def test_the_score_always_wins_the_room(self):
+        """A first move's welcome line and huge totals leave no room: the
+        quip gives way and the totals survive."""
+        for coord in quips.QUIPS:
+            text = main.build_knockout_credit_reply(
+                self.state, self.play(coord), 10 ** 9, 10 ** 12,
+                first_move=True)
+            self.assertLessEqual(len(text), 300, coord)
+            self.assertIn("All time:", text, coord)
+            text = main.build_credit_reply(self.state, coord, _Vote(),
+                                           10 ** 6, 10 ** 9, 10 ** 12,
+                                           first_move=True)
+            self.assertLessEqual(len(text), 300, coord)
+            self.assertIn("All time:", text, coord)
 
 
 if __name__ == "__main__":
