@@ -1,9 +1,11 @@
 """Soundalike quips: a line of fun when a square's name sounds like something.
 
-Players started answering K9 with "woof woof", so the bot joins in. When a
-turn opens one of these squares, the turn post gets one of its lines — but
-only in room the board news left over, so a quip can never cost the post its
-prompt, its credit, or its tag note.
+Players started answering K9 with "woof woof", so the bot joins in. The line
+goes in the bot's reply to the player whose move opened the square, so they
+see it answer their own move, and when several soundalike squares open on one
+turn each player gets their own. It is added only while the reply still fits,
+so a quip can never cost a player their score. The board post never carries
+one: there it read as part of the next board, not as an answer to anybody.
 
 Each square has at least two lines and the bot never uses the same one twice
 running for a square. The memory of the last line is per process: a restart
@@ -142,11 +144,3 @@ def pick(coord: str, rng=None) -> str:
     _last[key] = line
     return line
 
-
-def first_quip(coords, rng=None) -> str:
-    """The quip for the first of `coords` that has one, or ''."""
-    for coord in coords:
-        line = pick(coord, rng)
-        if line:
-            return line
-    return ""
