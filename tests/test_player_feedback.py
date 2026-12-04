@@ -3,7 +3,9 @@
 * @lhbm replied "Flag I2⏎I1" and both cells were flagged: the line break was
   read as a connector, so the flag carried to I1 instead of I1 being opened.
 * @pxleyes replied "K1⏎K3⏎K6⏎K7" and heard nothing. Four cells and no
-  choosing word is not a vote, and the bot said so to nobody; the reply also
+  choosing word was not a vote, and the bot said so to nobody. Now the first
+  hidden cell of a list is the move, and the player is told only one
+  counted. The reply also
   landed in the second between the turn's replies being read and the next
   post going up, which the stale-post check counted as "still live".
 * @calamityandrew asked for the 💥 reply to say which turn you are back on,
@@ -45,47 +47,72 @@ class LineBreaksEndAnInstruction(unittest.TestCase):
 
 
 class SeveralCellsAndNoChoice(unittest.TestCase):
-    def test_a_list_of_cells_is_reported_not_ignored(self):
+    def test_a_list_of_cells_counts_as_its_first(self):
         text = "K1\nK3\nK6\nK7"
         self.assertIsNone(votes.parse_vote(text, 11, 11))
         self.assertEqual(votes.ambiguous_picks(text, 11, 11),
                          ["K1", "K3", "K6", "K7"])
         self.assertTrue(votes.is_actionable(text, 11, 11))
+        replies = [reply("p", text)]
+        self.assertEqual(votes.collect(replies, set(), 11, 11)[0], {"p": "K1"})
+        self.assertEqual(votes.tally(replies, set(), 11, 11).coord, "K1")
+        (move,) = votes.moves(replies, set(), 11, 11)
+        self.assertEqual(move.coord, "K1")
+
+    def test_open_cells_are_skipped_for_the_first_hidden_one(self):
+        replies = [reply("p", "K1\nK3\nK6")]
+        (move,) = votes.moves(replies, {"K1"}, 11, 11)
+        self.assertEqual(move.coord, "K3")
+        (got, coord, listed), = votes.list_votes(replies, {"K1"}, 11, 11)
+        self.assertEqual((coord, listed), ("K3", ["K1", "K3", "K6"]))
+        self.assertEqual(votes.moves(replies, {"K1", "K3", "K6"}, 11, 11), [])
+        self.assertEqual(votes.list_votes(replies, {"K1", "K3", "K6"},
+                                          11, 11), [])
 
     def test_a_question_to_the_others_is_still_just_chat(self):
-        self.assertEqual(votes.ambiguous_picks(
-            "who wants to fall on the H1/H2 sword", 11, 11), [])
+        text = "who wants to fall on the H1/H2 sword"
+        self.assertEqual(votes.ambiguous_picks(text, 11, 11), [])
+        self.assertEqual(votes.moves([reply("p", text)], set(), 11, 11), [])
 
-    def test_a_clear_vote_is_not_ambiguous(self):
+    def test_a_clear_vote_is_not_a_list(self):
         self.assertEqual(votes.ambiguous_picks("A1 or B2, probably B2",
                                                11, 11), [])
         self.assertEqual(votes.ambiguous_picks("flag C3, open D4", 11, 11),
                          [])
 
-    def test_a_player_who_also_voted_clearly_is_left_alone(self):
+    def test_a_later_clear_vote_wins_and_needs_no_notice(self):
         replies = [reply("p", "K1 K3 K6", "2026-12-03T21:10:00+00:00"),
                    reply("p", "K3", "2026-12-03T21:11:00+00:00")]
-        self.assertEqual(votes.unclear_votes(replies, set(), 11, 11), [])
+        self.assertEqual(votes.collect(replies, set(), 11, 11)[0], {"p": "K3"})
+        self.assertEqual(votes.list_votes(replies, set(), 11, 11), [])
 
-    def test_open_cells_drop_out_of_the_list(self):
-        replies = [reply("p", "K1\nK3\nK6")]
-        self.assertEqual(votes.unclear_votes(replies, {"K1", "K6"}, 11, 11),
-                         [])
-        (got, coords), = votes.unclear_votes(replies, {"K1"}, 11, 11)
-        self.assertEqual(coords, ["K3", "K6"])
+    def test_a_cancelled_list_is_withdrawn(self):
+        replies = [reply("p", "K1 K3", "2026-12-03T21:10:00+00:00"),
+                   reply("p", "cancel K1", "2026-12-03T21:11:00+00:00")]
+        self.assertEqual(votes.collect(replies, set(), 11, 11)[0], {})
+        self.assertEqual(votes.list_votes(replies, set(), 11, 11), [])
 
-    def test_the_reply_fits_and_names_the_fix(self):
+    def test_a_list_after_an_open_cell_vote_gets_no_open_cell_notice(self):
+        replies = [reply("p", "K1", "2026-12-03T21:10:00+00:00"),
+                   reply("p", "K3 K6", "2026-12-03T21:11:00+00:00")]
+        self.assertEqual(votes.unplayable_votes(replies, {"K1"}, 11, 11), [])
+
+    def test_the_reply_fits_and_says_which_cell(self):
+        listed = ["K1", "K3", "K6", "K7", "A1", "B2", "C3", "D4"]
         for knockout in (True, False):
             old = config.KNOCKOUT
             config.KNOCKOUT = knockout
             try:
-                text = main.build_unclear_vote_reply(
-                    ["K1", "K3", "K6", "K7", "A1", "B2", "C3", "D4"])
+                first = main.build_one_cell_reply("K1", listed)
+                later = main.build_one_cell_reply("K3", listed)
             finally:
                 config.KNOCKOUT = old
-            self.assertIn("K1, K3, K6, K7, A1 and B2 and more", text)
-            self.assertIn('"open K1"', text)
-            self.assertLessEqual(len(text), 300)
+            self.assertIn("K1, K3, K6, K7, A1 and B2 and more", first)
+            self.assertIn("K1, the first.", first)
+            self.assertIn("K3, the first still hidden", later)
+            self.assertIn("one cell can be opened per turn" if knockout
+                          else "one vote per turn", first)
+            self.assertLessEqual(len(later), 300)
 
 
 class Posting(unittest.TestCase):
@@ -114,13 +141,26 @@ class Posting(unittest.TestCase):
         state.last_post_uri = live
         return state
 
-    def test_an_unclear_vote_is_answered_once(self):
+    def test_a_list_is_answered_once(self):
         replies = [reply("p", "K1\nK3\nK6\nK7")]
         for _ in range(3):
-            main._notify_unclear_votes(self.state(), replies, set(), 10)
+            main._notify_list_votes(self.state(), replies, set(), 10)
         self.assertEqual(len(self.sent), 1)
         self.assertIn("K1, K3, K6 and K7", self.sent[0][0])
+        self.assertIn("K1, the first", self.sent[0][0])
         self.assertEqual(self.sent[0][1]["parent_uri"], replies[0].uri)
+
+    def test_a_benched_player_gets_no_list_notice(self):
+        old = config.KNOCKOUT
+        config.KNOCKOUT = True
+        try:
+            state = self.state()
+            state.turn_number = 8
+            db.eliminate(state.game_id, "p", "p.bsky.social", "A1", 7)
+            main._notify_list_votes(state, [reply("p", "K1 K3")], set(), 10)
+        finally:
+            config.KNOCKOUT = old
+        self.assertEqual(self.sent, [])
 
     def seed(self, read_at):
         for uri, when in (("at://bot/turn10", "21:06:21"),

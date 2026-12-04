@@ -602,19 +602,21 @@ def build_open_cell_reply(coord: str) -> str:
         tags=[config.REPLY_HASHTAG])
 
 
-def build_unclear_vote_reply(coords: list) -> str:
-    """Say a reply naming several cells opened none of them, and why."""
-    shown = coords[:6]
-    listed = (", ".join(shown[:-1]) + " and " + shown[-1]
-              + (" and more" if len(coords) > len(shown) else ""))
+def build_one_cell_reply(coord: str, listed: list) -> str:
+    """Say a reply naming several cells counted as its first hidden one."""
+    shown = listed[:6]
+    names = (", ".join(shown[:-1]) + " and " + shown[-1]
+             + (" and more" if len(listed) > len(shown) else ""))
+    first = "the first" if coord == listed[0] else "the first still hidden"
     if config.KNOCKOUT:
-        rule = "Each player opens one cell a turn"
+        rule = (f"only one cell can be opened per turn, so I'm opening "
+                f"{coord}, {first}")
     else:
-        rule = "Each player gets one vote a turn"
+        rule = (f"each player gets one vote per turn, so I counted {coord}, "
+                f"{first}")
     return _with_tags(
-        f"🤔 I saw {listed}, but couldn't tell which one you meant, so none "
-        f"counted. {rule}: reply again with just one, like \"{coords[0]}\" "
-        f"or \"open {coords[0]}\". Flags are free: \"flag {coords[-1]}\".",
+        f"☝️ You listed {names}, but {rule}. Try the others on a later turn. "
+        f"Flags are free, though: \"flag {listed[-1]}\".",
         tags=[config.REPLY_HASHTAG])
 
 
@@ -1738,16 +1740,25 @@ def _notify_open_cell_votes(state: game.GameState, replies: list,
     return sent
 
 
-def _notify_unclear_votes(state: game.GameState, replies: list,
-                          already_open: set, budget: int) -> int:
-    """Tell players whose only reply named several cells and chose none."""
+def _notify_list_votes(state: game.GameState, replies: list,
+                       already_open: set, budget: int) -> int:
+    """Tell players who listed several cells that only the first counted.
+
+    A benched player's list is answered by the benched reply instead: it
+    names the cell that was held back, and nothing was opened.
+    """
+    benched = (db.benched(state.game_id, state.turn_number + 1,
+                          config.ELIMINATION_TURNS)
+               if config.KNOCKOUT else set())
     sent = 0
-    for reply, coords in votes.unclear_votes(replies, already_open,
-                                             state.rows, state.cols):
+    for reply, coord, listed in votes.list_votes(replies, already_open,
+                                                 state.rows, state.cols):
         if sent >= budget:
             break
-        if _send_notice(state, reply, build_unclear_vote_reply(coords),
-                        "unclear"):
+        if reply.did in benched:
+            continue
+        if _send_notice(state, reply, build_one_cell_reply(coord, listed),
+                        "onecell"):
             sent += 1
     return sent
 
@@ -1903,7 +1914,7 @@ def _explain_uncounted_replies(state: game.GameState, replies: list,
         left = _NOTICE_LIMIT - _notify_open_cell_votes(
             state, replies, already_open, _NOTICE_LIMIT)
         if left > 0:
-            left -= _notify_unclear_votes(state, replies, already_open, left)
+            left -= _notify_list_votes(state, replies, already_open, left)
         if left > 0:
             _notify_stale_post_replies(state, left)
     except Exception:
