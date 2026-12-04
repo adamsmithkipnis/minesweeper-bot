@@ -276,7 +276,7 @@ class LiveTurn(unittest.TestCase):
                          reply_uri="at://n/x", reply_cid="c")
         text = main.build_knockout_credit_reply(state, mine, 9999, 999999,
                                                 first_move=True)
-        self.assertIn("You can still flag & check cells while you wait.", text)
+        self.assertIn("You can still flag & check cells meanwhile.", text)
         self.assertLessEqual(len(text), 300)
 
     def test_the_explanation_is_sent_once_per_player(self):

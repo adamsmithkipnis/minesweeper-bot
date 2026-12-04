@@ -108,7 +108,11 @@ _LOOKBACK = 24      # characters of context examined on either side
 # "flag C3 and D5" flags both. A flag carries to the next coordinate only
 # across a bare connector — so "flag C3 and I vote D4" does not, because
 # there are real words in between.
-_CONNECTOR = re.compile(r"^[ \t,&+/–—-]*(?:and|or|also|plus)?[ \t,&+/–—-]*$",
+#
+# A line break is not a connector: it ends the instruction. The pattern ends
+# in \Z, not $, because $ also matches just before a trailing newline — and
+# that is how "Flag I2⏎I1" flagged I1 as well instead of opening it.
+_CONNECTOR = re.compile(r"^[ \t,&+/–—-]*(?:and|or|also|plus)?[ \t,&+/–—-]*\Z",
                         re.IGNORECASE)
 
 
@@ -136,6 +140,7 @@ class Reply:
     created_at: str = ""
     root_uri: str = ""
     root_cid: str = ""
+    indexed_at: str = ""        # when Bluesky saw it, by Bluesky's clock
 
 
 def coordinate_pattern(rows: int, cols: int) -> re.Pattern:
@@ -300,6 +305,48 @@ def parse_vote(text: str, rows: int, cols: int) -> str | None:
     if last in {m.coord for m in candidates[:-1]}:
         return last
     return None
+
+
+def ambiguous_picks(text: str, rows: int, cols: int) -> list:
+    """The cells a reply offered when it named several and chose none.
+
+    "K1⏎K3⏎K6⏎K7" is somebody trying to open four cells. It is not a vote —
+    a player gets one cell a turn, and guessing which they meant would open
+    a cell under their name they never picked — but it is not chat either,
+    and silence looked exactly like being ignored. Empty when the reply
+    voted, named fewer than two cells, or was asking the others.
+    """
+    if parse_vote(text, rows, cols) is not None or _ASKS_OTHERS.search(text or ""):
+        return []
+    seen = []
+    for m in find_mentions(text, rows, cols):
+        if (m.is_warning or m.is_unflag or m.is_uncheck or m.is_cancel
+                or m.coord in seen):
+            continue
+        seen.append(m.coord)
+    return seen if len(seen) >= 2 else []
+
+
+def unclear_votes(replies: list, unavailable: set, rows: int,
+                  cols: int) -> list:
+    """[(reply, coords)] for players whose only try at a move named several
+    cells, with the open ones dropped.
+
+    A player who also voted clearly this turn is left out, as in
+    `unplayable_votes`: their move counts, so there is nothing to explain.
+    One entry per account, their latest unclear reply.
+    """
+    ordered = sorted(replies, key=lambda r: r.created_at or "")
+    unclear, alive = {}, set()
+    for reply in ordered:
+        if parse_vote(reply.text, rows, cols) is not None:
+            alive.add(reply.did)
+            continue
+        coords = [c for c in ambiguous_picks(reply.text, rows, cols)
+                  if c not in unavailable]
+        if len(coords) >= 2:
+            unclear[reply.did] = (reply, coords)
+    return [pair for did, pair in unclear.items() if did not in alive]
 
 
 def parse_flags(text: str, rows: int, cols: int) -> tuple:
@@ -552,6 +599,8 @@ def parse_tag_pref(text: str) -> bool | None:
 def is_actionable(text: str, rows: int, cols: int) -> bool:
     """Whether a reply tried to vote or flag, as opposed to just chatting."""
     if parse_vote(text, rows, cols) is not None:
+        return True
+    if ambiguous_picks(text, rows, cols):
         return True
     if parse_cancels(text, rows, cols):
         return True

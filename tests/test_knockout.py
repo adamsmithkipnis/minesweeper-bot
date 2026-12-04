@@ -492,7 +492,7 @@ class BenchedMovesAreAnswered(unittest.TestCase):
         state.turn_number = 15
         text = main.build_benched_reply(state, self.move(), 17)
         self.assertIn("B2 wasn't played", text)
-        self.assertIn("back on turn 17, after 1 more turn", text)
+        self.assertIn("open cells again from the Turn 16 post", text)
         self.assertIn("flag & check", text)
         self.assertLessEqual(len(text), 300)
 
@@ -500,7 +500,7 @@ class BenchedMovesAreAnswered(unittest.TestCase):
         state = game.new_game(1)
         state.turn_number = 16
         text = main.build_benched_reply(state, self.move(), 17)
-        self.assertIn("back now: turn 17 is open", text)
+        self.assertIn("back now: reply to the Turn 16 post", text)
 
     def test_the_reply_for_a_whole_board_bench(self):
         state = game.new_game(1)
