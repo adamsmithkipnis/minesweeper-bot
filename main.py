@@ -458,9 +458,8 @@ def build_knockout_credit_reply(state: game.GameState, play,
     """
     if play.result == game.MINE:
         head = (f"💥 You opened {play.coord} on turn {state.turn_number} — "
-                f"a mine. You're out for "
-                f"{_plural(config.ELIMINATION_TURNS, 'turn')}, then you're "
-                f"back. You can still flag & check cells while you wait.")
+                f"a mine. {_bench_line(state)} You can still flag & check "
+                f"cells meanwhile.")
         scored = ""
     else:
         head = (f"🎯 You opened {play.coord} on turn {state.turn_number} — "
@@ -477,6 +476,33 @@ def build_knockout_credit_reply(state: game.GameState, play,
         f"This board: {this_board}\n"
         f"All time: {all_time}"
         f"{welcome}",
+        tags=[config.REPLY_HASHTAG])
+
+
+def _bench_line(state: game.GameState) -> str:
+    """When a player knocked out on this turn may open cells again.
+
+    Players asked for the turn by name: "out for 4 turns" left them counting
+    posts. Board posts are labelled with the turn they show, so a player out
+    on turn T replies again to the post labelled T + ELIMINATION_TURNS.
+    """
+    if config.ELIMINATION_TURNS <= 0:
+        return "You're out for the rest of this board."
+    back_post = state.turn_number + config.ELIMINATION_TURNS
+    return (f"You're out for {_plural(config.ELIMINATION_TURNS, 'turn')}, "
+            f"back from the Turn {back_post} post. I'll reply here then.")
+
+
+def build_back_in_reply(coord: str, turn_number: int, post_url: str) -> str:
+    """Tell a benched player their wait is over, with the way back in.
+
+    A reply to the move that hit the mine, so it reaches the player and sits
+    under the 💥 that told them they were out.
+    """
+    link = f"\n{post_url}" if post_url else ""
+    return _with_tags(
+        f"🟢 You're back in! Your break after {coord} is over, so you can "
+        f"open cells again: reply to the Turn {turn_number} post.{link}",
         tags=[config.REPLY_HASHTAG])
 
 
@@ -556,12 +582,11 @@ def build_benched_reply(state: game.GameState, move,
     elif back_on is None:
         when = "You're out for the rest of this board"
     elif back_on <= state.turn_number + 1:
-        when = (f"You're back now: turn {state.turn_number + 1} is open, so "
-                f"reply to the newest board post")
+        when = (f"You're back now: reply to the Turn {state.turn_number} "
+                f"post")
     else:
-        wait = back_on - state.turn_number - 1
-        when = (f"You're back on turn {back_on}, after "
-                f"{_plural(wait, 'more turn')}")
+        # Turn N's moves are replies to the post labelled N - 1.
+        when = f"You can open cells again from the Turn {back_on - 1} post"
     return _with_tags(
         f"⏸️ You're still out after hitting a mine, so {move.coord} wasn't "
         f"played. {when}. You can still flag & check cells meanwhile.",
@@ -574,6 +599,24 @@ def build_open_cell_reply(coord: str) -> str:
         f"🧭 {coord} is already open, so that vote can't count. Pick a "
         f"hidden cell (a ? on the board) and reply again on the newest "
         f"board post.",
+        tags=[config.REPLY_HASHTAG])
+
+
+def build_one_cell_reply(coord: str, listed: list) -> str:
+    """Say a reply naming several cells counted as its first hidden one."""
+    shown = listed[:6]
+    names = (", ".join(shown[:-1]) + " and " + shown[-1]
+             + (" and more" if len(listed) > len(shown) else ""))
+    first = "the first" if coord == listed[0] else "the first still hidden"
+    if config.KNOCKOUT:
+        rule = (f"only one cell can be opened per turn, so I'm opening "
+                f"{coord}, {first}")
+    else:
+        rule = (f"each player gets one vote per turn, so I counted {coord}, "
+                f"{first}")
+    return _with_tags(
+        f"☝️ You listed {names}, but {rule}. Try the others on a later turn. "
+        f"Flags are free, though: \"flag {listed[-1]}\".",
         tags=[config.REPLY_HASHTAG])
 
 
@@ -1256,7 +1299,7 @@ def apply_knockout_moves(state: game.GameState, replies: list,
         if outcome == game.MINE:
             try:
                 db.eliminate(state.game_id, move.did, move.handle,
-                             move.coord, state.turn_number)
+                             move.coord, state.turn_number, reply=move.reply)
             except Exception:
                 logger.exception("Failed to record an elimination")
             plays.append(Play(move.did, move.handle, move.coord, outcome,
@@ -1697,6 +1740,66 @@ def _notify_open_cell_votes(state: game.GameState, replies: list,
     return sent
 
 
+def _notify_list_votes(state: game.GameState, replies: list,
+                       already_open: set, budget: int) -> int:
+    """Tell players who listed several cells that only the first counted.
+
+    A benched player's list is answered by the benched reply instead: it
+    names the cell that was held back, and nothing was opened.
+    """
+    benched = (db.benched(state.game_id, state.turn_number + 1,
+                          config.ELIMINATION_TURNS)
+               if config.KNOCKOUT else set())
+    sent = 0
+    for reply, coord, listed in votes.list_votes(replies, already_open,
+                                                 state.rows, state.cols):
+        if sent >= budget:
+            break
+        if reply.did in benched:
+            continue
+        if _send_notice(state, reply, build_one_cell_reply(coord, listed),
+                        "onecell"):
+            sent += 1
+    return sent
+
+
+def _notify_returning_players(state: game.GameState, post_uri: str) -> None:
+    """Reply to each player whose bench ends with the post just made.
+
+    Asked for by a player on 3 December: the 💥 reply says when you're back,
+    and this says you are, with a link to the post to reply to. Claimed per
+    elimination (a second mine is a new move, so a new claim) and released
+    if the reply fails, so nobody hears it twice.
+    """
+    try:
+        rows = db.returning(state.game_id, state.turn_number,
+                            config.ELIMINATION_TURNS)
+    except Exception:
+        logger.exception("Failed to read returning players")
+        return
+    url = bluesky.web_url(post_uri)
+    for row in rows:
+        if not row.get("reply_uri"):
+            continue            # benched before the move was kept
+        key = f"{row['reply_uri']}#back"
+        try:
+            if not db.claim_notice(key, "backin"):
+                continue
+            try:
+                uri = bluesky.post_reply(
+                    build_back_in_reply(row["coord"], state.turn_number, url),
+                    parent_uri=row["reply_uri"],
+                    parent_cid=row["reply_cid"] or "",
+                    root_uri=row["root_uri"] or "",
+                    root_cid=row["root_cid"] or "", kind="backin")
+            except Exception:
+                db.release_notice(key)
+                raise
+            _remember(uri, "backin", state.game_id, state.turn_number)
+        except Exception:
+            logger.exception("Failed to tell %s they're back", row["handle"])
+
+
 def _as_utc(value: str):
     """An ISO or SQLite timestamp as an aware UTC datetime, or None."""
     try:
@@ -1710,8 +1813,11 @@ def _notify_stale_post_replies(state: game.GameState, budget: int) -> int:
     """Tell players who replied to a turn post after a newer one went up.
 
     Only the newest board post is read for votes, so those replies were
-    never going to count. A reply sent before its successor was posted is
-    left alone: it was on the live post when it was written.
+    never going to count. A post goes stale when its replies are read for
+    the turn, not when the next post appears: the image takes a second or
+    two to render and send, and a "K1 K3 K6 K7" that landed in that gap on
+    3 December was neither counted nor answered. Posts read before that
+    time was kept fall back to their successor's posting time.
 
     The last few stale posts have their threads re-read, as the live one
     does. Every older post of the board is covered by one read of the bot's
@@ -1730,7 +1836,8 @@ def _notify_stale_post_replies(state: game.GameState, budget: int) -> int:
     noted = bluesky.notified_replies(
         uris[reread:] + [p["uri"] for p, _ in ended])
     for i in range(start + 1, len(boards)):
-        went_stale = _as_utc(boards[i - 1]["created_at"])
+        went_stale = _as_utc(boards[i].get("read_at") or "") \
+            or _as_utc(boards[i - 1]["created_at"])
         if went_stale is None:
             continue
         if i >= reread:
@@ -1744,7 +1851,11 @@ def _notify_stale_post_replies(state: game.GameState, budget: int) -> int:
         for reply in sorted(replies, key=lambda r: r.created_at or ""):
             if sent >= budget:
                 return sent
-            when = _as_utc(reply.created_at)
+            # Bluesky's clock, where there is one: it is the clock that
+            # decided whether the read saw the reply, and a player's own
+            # clock can be off by more than the gap being judged.
+            when = _as_utc(getattr(reply, "indexed_at", "")
+                           or reply.created_at)
             if (reply.did == me or when is None or when <= went_stale
                     or not votes.is_actionable(reply.text, state.rows,
                                                state.cols)):
@@ -1802,6 +1913,8 @@ def _explain_uncounted_replies(state: game.GameState, replies: list,
     try:
         left = _NOTICE_LIMIT - _notify_open_cell_votes(
             state, replies, already_open, _NOTICE_LIMIT)
+        if left > 0:
+            left -= _notify_list_votes(state, replies, already_open, left)
         if left > 0:
             _notify_stale_post_replies(state, left)
     except Exception:
@@ -2192,6 +2305,10 @@ def _game_tick() -> None:
     #    so "C3 is a mine, so D4 is safe — D4" flags C3 and votes for D4.
     already_open = {game.index_to_coord(r, c) for (r, c) in state.revealed}
     replies = _fetch_replies(state.last_post_uri)
+    try:
+        db.mark_post_read(state.last_post_uri)
+    except Exception:
+        logger.exception("Failed to note when replies were read")
     vote = votes.tally(replies, already_open, state.rows, state.cols)
 
     _explain_uncounted_replies(state, replies, already_open)
@@ -2483,6 +2600,8 @@ def _play_knockout_turn(state: game.GameState, replies: list,
     _notify_cascade_skips(state, superseded)
     _notify_duplicate_skips(state, duplicates)
     _notify_benched_moves(state, held)
+    if not finished:
+        _notify_returning_players(state, uri)
     _announce_milestones(state, [(p.did, p.handle, p.points) for p in plays]
                          + [(m.did, m.handle, CASCADE_CREDIT)
                             for m in superseded])

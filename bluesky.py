@@ -114,6 +114,7 @@ def get_did() -> str:
 
 _MENTION_RE = re.compile(r"@([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)")
 _TAG_RE = re.compile(r"(?<![\w#])#([A-Za-z0-9_]+)")
+_LINK_RE = re.compile(r"https://[^\s]+")
 
 
 def _byte_len(text: str) -> int:
@@ -153,7 +154,7 @@ def untag(text: str, extra_dids: dict | None = None) -> str:
 
 
 def facet_ranges(text: str, extra_dids: dict | None = None) -> list:
-    """(kind, value, byte_start, byte_end) for every mention and tag.
+    """(kind, value, byte_start, byte_end) for every mention, tag and link.
 
     Ranges are UTF-8 **byte** offsets, not character offsets. The post copy is
     full of multi-byte emoji, so string indices would point into the wrong
@@ -173,6 +174,10 @@ def facet_ranges(text: str, extra_dids: dict | None = None) -> list:
     for match in _TAG_RE.finditer(text):
         out.append(("tag", match.group(1),
                     _byte_len(text[:match.start()]), _byte_len(text[:match.end()])))
+    # A bare URL is plain text on Bluesky until a facet makes it a link.
+    for match in _LINK_RE.finditer(text):
+        out.append(("link", match.group(0),
+                    _byte_len(text[:match.start()]), _byte_len(text[:match.end()])))
     return out
 
 
@@ -180,9 +185,12 @@ def build_facets(text: str, extra_dids: dict | None = None) -> list:
     from atproto import models
     facets = []
     for kind, value, start, end in facet_ranges(text, extra_dids):
-        feature = (models.AppBskyRichtextFacet.Mention(did=value)
-                   if kind == "mention"
-                   else models.AppBskyRichtextFacet.Tag(tag=value))
+        if kind == "mention":
+            feature = models.AppBskyRichtextFacet.Mention(did=value)
+        elif kind == "link":
+            feature = models.AppBskyRichtextFacet.Link(uri=value)
+        else:
+            feature = models.AppBskyRichtextFacet.Tag(tag=value)
         facets.append(models.AppBskyRichtextFacet.Main(
             features=[feature],
             index=models.AppBskyRichtextFacet.ByteSlice(byte_start=start,
@@ -249,6 +257,20 @@ def post_text(text: str, kind: str = "post", extra_dids: dict | None = None) -> 
         return _remember_cid(_write_dry(text, kind, extra_dids=extra_dids))
     return _remember_cid(_send_or_adopt(text, lambda: _client.send_post(
         text=text, facets=build_facets(text, extra_dids))))
+
+
+def web_url(uri: str) -> str:
+    """The bsky.app address of a post, from its AT URI.
+
+    at://did:plc:x/app.bsky.feed.post/3abc -> .../profile/did:plc:x/post/3abc.
+    bsky.app accepts a DID where a handle would go, so no lookup is needed.
+    """
+    if not uri.startswith("at://"):
+        return ""
+    parts = uri[len("at://"):].split("/")
+    if len(parts) != 3:
+        return ""
+    return f"https://bsky.app/profile/{parts[0]}/post/{parts[2]}"
 
 
 def _remember_cid(posted) -> str:
@@ -474,7 +496,8 @@ def _replies_by_parent(parent_uris: set) -> dict:
         if parent_uri not in parent_uris:
             continue
         found.setdefault(parent_uri, []).append(SimpleNamespace(
-            author=note.author, record=record, uri=note.uri, cid=note.cid))
+            author=note.author, record=record, uri=note.uri, cid=note.cid,
+            indexed_at=getattr(note, "indexed_at", "") or ""))
     return found
 
 
@@ -491,6 +514,7 @@ def _as_reply(post) -> votes.Reply:
         created_at=getattr(record, "created_at", "") or "",
         root_uri=getattr(root, "uri", "") or "",
         root_cid=getattr(root, "cid", "") or "",
+        indexed_at=getattr(post, "indexed_at", "") or "",
     )
 
 

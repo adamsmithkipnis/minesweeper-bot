@@ -108,7 +108,11 @@ _LOOKBACK = 24      # characters of context examined on either side
 # "flag C3 and D5" flags both. A flag carries to the next coordinate only
 # across a bare connector — so "flag C3 and I vote D4" does not, because
 # there are real words in between.
-_CONNECTOR = re.compile(r"^[ \t,&+/–—-]*(?:and|or|also|plus)?[ \t,&+/–—-]*$",
+#
+# A line break is not a connector: it ends the instruction. The pattern ends
+# in \Z, not $, because $ also matches just before a trailing newline — and
+# that is how "Flag I2⏎I1" flagged I1 as well instead of opening it.
+_CONNECTOR = re.compile(r"^[ \t,&+/–—-]*(?:and|or|also|plus)?[ \t,&+/–—-]*\Z",
                         re.IGNORECASE)
 
 
@@ -136,6 +140,7 @@ class Reply:
     created_at: str = ""
     root_uri: str = ""
     root_cid: str = ""
+    indexed_at: str = ""        # when Bluesky saw it, by Bluesky's clock
 
 
 def coordinate_pattern(rows: int, cols: int) -> re.Pattern:
@@ -302,6 +307,71 @@ def parse_vote(text: str, rows: int, cols: int) -> str | None:
     return None
 
 
+def ambiguous_picks(text: str, rows: int, cols: int) -> list:
+    """The cells a reply listed when it named several and chose none.
+
+    "K1⏎K3⏎K6⏎K7" is somebody trying to open four cells. A player gets one
+    cell a turn, so `list_pick` takes the first of these still hidden as
+    their move, and the bot tells them only one counted. Empty when the reply
+    voted, named fewer than two cells, or was asking the others — "who wants
+    H1/H2?" names cells for somebody else to open.
+    """
+    if parse_vote(text, rows, cols) is not None or _ASKS_OTHERS.search(text or ""):
+        return []
+    seen = []
+    for m in find_mentions(text, rows, cols):
+        if (m.is_warning or m.is_unflag or m.is_uncheck or m.is_cancel
+                or m.coord in seen):
+            continue
+        seen.append(m.coord)
+    return seen if len(seen) >= 2 else []
+
+
+def list_pick(text: str, unavailable: set, rows: int, cols: int) -> str | None:
+    """The move a list of cells counts as: its first cell still hidden.
+
+    Asked for on 3 December, after a list of four cells got no answer at
+    all: take the first one rather than none, and say so.
+    """
+    for coord in ambiguous_picks(text, rows, cols):
+        if coord not in unavailable:
+            return coord
+    return None
+
+
+def _counted_vote(text: str, unavailable: set, rows: int, cols: int) -> tuple:
+    """(coord, listed) for one reply: what it votes for, and the cells it
+    listed when that vote came from a list (else an empty list)."""
+    coord = parse_vote(text, rows, cols)
+    if coord is not None:
+        return coord, []
+    coord = list_pick(text, unavailable, rows, cols)
+    return coord, (ambiguous_picks(text, rows, cols) if coord else [])
+
+
+def list_votes(replies: list, unavailable: set, rows: int,
+               cols: int) -> list:
+    """[(reply, coord, listed)] for players whose counted move came from a
+    list of cells, so only the first hidden one of them counted.
+
+    Follows `collect` exactly — latest vote wins, a cancel withdraws — so the
+    bot never says it took a cell it then did not play.
+    """
+    ordered = sorted(replies, key=lambda r: r.created_at or "")
+    latest = {}
+    for reply in ordered:
+        coord, listed = _counted_vote(reply.text, unavailable, rows, cols)
+        if coord is None:
+            current = latest.get(reply.did)
+            if current and current[1] in parse_cancels(reply.text, rows, cols):
+                del latest[reply.did]
+            continue
+        if coord in unavailable:
+            continue
+        latest[reply.did] = (reply, coord, listed)
+    return [entry for entry in latest.values() if entry[2]]
+
+
 def parse_flags(text: str, rows: int, cols: int) -> tuple:
     """(flagged, unflagged) coordinate sets from one reply.
 
@@ -443,12 +513,13 @@ def collect(replies: list, unavailable: set, rows: int, cols: int) -> tuple:
     A reply with no coordinate never costs anyone their vote, so flagging a
     cell and voting for another in separate replies both count. Coordinates
     that are already open are dropped rather than counted — a vote for a
-    revealed cell is a misreading of the board, not a choice.
+    revealed cell is a misreading of the board, not a choice. A reply that
+    lists several cells without choosing counts as its first hidden one.
     """
     ordered = sorted(replies, key=lambda r: r.created_at or "")
     parsed, votes = [], {}
     for reply in ordered:
-        coord = parse_vote(reply.text, rows, cols)
+        coord, _ = _counted_vote(reply.text, unavailable, rows, cols)
         if coord is None:
             # "Cancel F7" on its own withdraws the move, but only the move it
             # names: cancelling some other cell is a slip, not a withdrawal.
@@ -513,7 +584,7 @@ def unplayable_votes(replies: list, unavailable: set, rows: int,
     ordered = sorted(replies, key=lambda r: r.created_at or "")
     dead, alive = {}, set()
     for reply in ordered:
-        coord = parse_vote(reply.text, rows, cols)
+        coord, _ = _counted_vote(reply.text, unavailable, rows, cols)
         if coord is None:
             # Withdrawn, so there is nothing left to explain.
             if (reply.did in dead and dead[reply.did][1]
@@ -552,6 +623,8 @@ def parse_tag_pref(text: str) -> bool | None:
 def is_actionable(text: str, rows: int, cols: int) -> bool:
     """Whether a reply tried to vote or flag, as opposed to just chatting."""
     if parse_vote(text, rows, cols) is not None:
+        return True
+    if ambiguous_picks(text, rows, cols):
         return True
     if parse_cancels(text, rows, cols):
         return True

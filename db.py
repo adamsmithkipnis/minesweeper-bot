@@ -163,6 +163,10 @@ CREATE TABLE IF NOT EXISTS eliminations (
     handle TEXT,
     coord TEXT,
     turn_number INTEGER,
+    reply_uri TEXT,           -- the move that hit the mine, answered when
+    reply_cid TEXT,           -- the player is back
+    root_uri TEXT,
+    root_cid TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -231,7 +235,8 @@ CREATE TABLE IF NOT EXISTS posts (
     kind TEXT,                -- 'turn' | 'credit' | 'newgame' | 'gameover'
     game_id INTEGER,
     turn_number INTEGER,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    read_at TEXT              -- last time its replies were read for a turn
 );
 
 CREATE INDEX IF NOT EXISTS idx_posts_game ON posts (game_id);
@@ -255,6 +260,15 @@ _ADDED_COLUMNS = {
     "flags": [
         ("withdrawn_turn", "INTEGER"),
         ("shown", "INTEGER DEFAULT 1"),
+    ],
+    "posts": [
+        ("read_at", "TEXT"),
+    ],
+    "eliminations": [
+        ("reply_uri", "TEXT"),
+        ("reply_cid", "TEXT"),
+        ("root_uri", "TEXT"),
+        ("root_cid", "TEXT"),
     ],
 }
 
@@ -1173,7 +1187,7 @@ def flag_points(did: str, game_id: int | None = None) -> int:
 # ---------------------------------------------------------------------------
 
 def eliminate(game_id: int, did: str, handle: str, coord: str,
-              turn_number: int) -> None:
+              turn_number: int, reply=None) -> None:
     """Bench a player from this turn on.
 
     One row per player per board, so the tally counts people, not mines. A
@@ -1184,12 +1198,20 @@ def eliminate(game_id: int, did: str, handle: str, coord: str,
     with _connect() as conn:
         conn.execute(
             """INSERT INTO eliminations
-               (game_id, did, handle, coord, turn_number)
-               VALUES (?, ?, ?, ?, ?)
+               (game_id, did, handle, coord, turn_number,
+                reply_uri, reply_cid, root_uri, root_cid)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT (game_id, did) DO UPDATE SET
                    handle = excluded.handle, coord = excluded.coord,
-                   turn_number = excluded.turn_number""",
-            (game_id, did, handle, coord, turn_number))
+                   turn_number = excluded.turn_number,
+                   reply_uri = excluded.reply_uri,
+                   reply_cid = excluded.reply_cid,
+                   root_uri = excluded.root_uri,
+                   root_cid = excluded.root_cid""",
+            (game_id, did, handle, coord, turn_number,
+             getattr(reply, "uri", "") or "", getattr(reply, "cid", "") or "",
+             getattr(reply, "root_uri", "") or "",
+             getattr(reply, "root_cid", "") or ""))
 
 
 def eliminated(game_id: int) -> set:
@@ -1241,6 +1263,21 @@ def back_on_turn(game_id: int, did: str, duration: int) -> int | None:
     return row["turn_number"] + duration + 1 if row else None
 
 
+def returning(game_id: int, turn_number: int, duration: int) -> list:
+    """Eliminations whose bench ends with `turn_number`'s post.
+
+    Out on turn T, a player acts again on turn T+duration+1 — the replies to
+    the post labelled T+duration. So once that post is up they are back.
+    """
+    if duration <= 0:
+        return []
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM eliminations WHERE game_id = ? AND turn_number = ?",
+            (game_id, turn_number - duration)).fetchall()
+    return [dict(r) for r in rows]
+
+
 def eliminations(game_id: int) -> list:
     with _connect() as conn:
         rows = conn.execute(
@@ -1269,6 +1306,20 @@ def record_post(uri: str, kind: str, cid: str = "", game_id: int | None = None,
                VALUES (?, ?, ?, ?, ?, ?)""",
             (uri, rkey_from_uri(uri), cid, kind, game_id, turn_number),
         )
+
+
+def mark_post_read(uri: str) -> None:
+    """Note that `uri`'s replies were just read for a turn.
+
+    Kept to the millisecond: a reply is late if Bluesky saw it after this,
+    and the gap between reading and posting is a second or two.
+    """
+    if not uri:
+        return
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE posts SET read_at = strftime('%Y-%m-%d %H:%M:%f', 'now') "
+            "WHERE uri = ?", (uri,))
 
 
 def get_posts(game_id: int | None = None) -> list:
