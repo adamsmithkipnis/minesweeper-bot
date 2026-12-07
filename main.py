@@ -34,6 +34,7 @@ import bluesky
 import config
 import db
 import game
+import gifs
 import quips
 import renderer
 import solver
@@ -1594,7 +1595,8 @@ def _credit_knockout_players(state: game.GameState, plays: list) -> None:
             uri = bluesky.post_reply(text, parent_uri=play.reply_uri,
                                      parent_cid=play.reply_cid,
                                      root_uri=play.root_uri,
-                                     root_cid=play.root_cid)
+                                     root_cid=play.root_cid,
+                                     gif=quips.pick_gif(play.coord))
             _remember(uri, "credit", state.game_id, state.turn_number)
         except Exception:
             logger.exception("Failed to credit %s", play.handle)
@@ -2034,7 +2036,7 @@ def _confirm_first_checks(state: game.GameState, checked: dict) -> None:
                 build_check_reply(sorted(entry["coords"])),
                 parent_uri=reply.uri, parent_cid=reply.cid,
                 root_uri=reply.root_uri, root_cid=reply.root_cid,
-                kind="checkack")
+                kind="checkack", gif=quips.pick_gif(gifs.CHECK))
         except Exception:
             logger.exception("Failed to explain a check mark to %s",
                              reply.handle)
@@ -2453,7 +2455,8 @@ def _game_tick() -> None:
                     db.player_points(caller_did),
                     first_move=_first_move(state, caller_did)),
                 parent_uri=vote.caller.uri, parent_cid=vote.caller.cid,
-                root_uri=vote.caller.root_uri, root_cid=vote.caller.root_cid)
+                root_uri=vote.caller.root_uri, root_cid=vote.caller.root_cid,
+                gif=quips.pick_gif(coord))
             _remember(reply_uri, "credit", state.game_id, state.turn_number)
         except Exception:
             logger.exception("Failed to post credit reply")
