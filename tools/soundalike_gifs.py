@@ -340,8 +340,8 @@ def gag_m8(stage, t, i):
             draw.rounded_rectangle((mug[0] + 18 + k * 24, mug[1] - 8,
                                     mug[0] + 36 + k * 24, mug[1] + 6),
                                    radius=3, fill=WHITE, outline=BLACK)
-        # A "1" on one mug, an "8" on the other — numbers from the board.
-        digit = "1" if side < 0 else "8"
+        # "M" on one mug, "8" on the other, so together they read M8.
+        digit = "M" if side < 0 else "8"
         colour = renderer.NUMBER_COLORS[1 if side < 0 else 8]
         draw.text((mx, cy + 14 + tilt), digit, font=font(64),
                   fill=WHITE if side > 0 else YELLOW, anchor="mm",
@@ -374,8 +374,8 @@ GAGS = {
                    "Minesweeper droid with a red LED eye sways and beeps."),
     "T2": (gag_t2, "T2 on PlayMinesweeper: the smiley in sunglasses says "
                    "I'll be back, slides away, then peeks back in."),
-    "M8": (gag_m8, "M8 on PlayMinesweeper: two mugs of cocoa clink together "
-                   "and the words Cheers, M8 appear."),
+    "M8": (gag_m8, "M8 on PlayMinesweeper: two mugs of cocoa marked M and 8 clink "
+                   "together and the words Cheers, M8 appear."),
 }
 
 
