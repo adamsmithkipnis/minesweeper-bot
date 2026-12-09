@@ -30,11 +30,14 @@ class BrandedGifs(unittest.TestCase):
         for square in soundalike_gifs.GAGS:
             self.assertTrue(soundalike_gifs.alt_text(square).strip(), square)
 
-    def test_it_ends_on_the_card_and_holds_it(self):
+    def test_it_holds_the_punchline_and_has_no_end_card(self):
         for square in soundalike_gifs.GAGS:
             frames, durations = soundalike_gifs.frames_for(square)
             self.assertEqual(len(frames), len(durations))
-            self.assertEqual(durations[-1], soundalike_gifs.CARD_HOLD_MS)
+            self.assertEqual(durations[-1], soundalike_gifs.PUNCHLINE_HOLD_MS)
+            self.assertEqual(len(frames), soundalike_gifs.INTRO
+                             + soundalike_gifs.PRESS + soundalike_gifs.GAG)
+            self.assertFalse(hasattr(soundalike_gifs, "end_card"))
             self.assertEqual(frames[0].size, (soundalike_gifs.W,
                                               soundalike_gifs.H))
 

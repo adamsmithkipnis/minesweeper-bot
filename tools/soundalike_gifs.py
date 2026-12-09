@@ -5,9 +5,9 @@
 Each GIF is built from renderer.py's own bevel, smiley, mine and font, so it
 looks like it fell out of a board post rather than merely resembling one.
 They are meant to travel: a GIF that gets shared outside the game carries
-the account's handle on every frame and ends on a card saying where the game
-is. The joke comes first and the card is short, because a GIF that reads as
-an advert is a GIF nobody shares.
+the account's handle in the footer of every frame, and that is all the
+branding it gets, because a GIF that reads as an advert is a GIF nobody
+shares.
 
 Every frame is drawn from the frame number alone — no randomness — so the
 same code always produces the same file.
@@ -38,8 +38,7 @@ SW, SH = STAGE[2] - STAGE[0], STAGE[3] - STAGE[1]
 INTRO = 10          # the tile waits, pulsing, so the square name lands first
 PRESS = 3           # pressed in
 GAG = 36            # the joke
-CARD = 16           # where to play
-CARD_HOLD_MS = 1600
+PUNCHLINE_HOLD_MS = 1200   # the last frame lingers so the joke lands
 
 FACE = renderer.FACE
 BLACK = renderer.TEXT
@@ -379,19 +378,6 @@ GAGS = {
 }
 
 
-def end_card(square: str) -> Image.Image:
-    img = frame_chrome(square, "cool")
-    stage = Image.new("RGB", (SW, SH), FACE)
-    draw = ImageDraw.Draw(stage)
-    renderer._draw_mine(draw, (SW / 2 - 50, 10, SW / 2 + 50, 110))
-    outlined(draw, (SW / 2, 136), "PlayMinesweeper", 46, fill=YELLOW, stroke=5)
-    draw.text((SW / 2, 186), "one board, played by everyone", font=font(24),
-              fill=BLACK, anchor="mm")
-    draw.text((SW / 2, 222), "on Bluesky — reply to make a move", font=font(24),
-              fill=BLACK, anchor="mm")
-    img.paste(stage, STAGE[:2])
-    return img
-
 
 def frames_for(square: str):
     gag, _ = GAGS[square]
@@ -417,9 +403,7 @@ def frames_for(square: str):
         img.paste(stage, STAGE[:2])
         frames.append(img)
         durations.append(FRAME_MS)
-    card = end_card(square)
-    frames.append(card)
-    durations.append(CARD_HOLD_MS)
+    durations[-1] = PUNCHLINE_HOLD_MS
     return frames, durations
 
 
