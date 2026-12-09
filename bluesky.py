@@ -216,7 +216,7 @@ def clamp(text: str, limit: int = POST_LIMIT) -> str:
 # ---------------------------------------------------------------------------
 
 def _write_dry(text: str, kind: str, image: bytes = b"", alt: str = "",
-               extra_dids: dict | None = None) -> str:
+               extra_dids: dict | None = None, gif=None) -> str:
     global _dry_counter
     _dry_counter += 1
     stem = os.path.join(config.DRY_DIR, f"{_dry_counter:03d}-{kind}")
@@ -230,6 +230,8 @@ def _write_dry(text: str, kind: str, image: bytes = b"", alt: str = "",
             handle.write(f"{kindname} {value} bytes {start}-{end} -> {excerpt!r}\n")
         if alt:
             handle.write(f"\n--- alt text, {len(alt)} chars ---\n{alt}\n")
+        if gif is not None:
+            handle.write(f"\n--- gif ---\n{gif_uri(gif)}\n{gif.alt}\n")
     if image:
         with open(f"{stem}.png", "wb") as handle:
             handle.write(image)
@@ -289,20 +291,71 @@ def cid_of(uri: str) -> str:
 
 def post_reply(text: str, parent_uri: str, parent_cid: str,
                root_uri: str = "", root_cid: str = "",
-               kind: str = "credit", extra_dids: dict | None = None) -> str:
-    """Reply to a follower's post — this is what notifies them."""
+               kind: str = "credit", extra_dids: dict | None = None,
+               gif=None) -> str:
+    """Reply to a follower's post — this is what notifies them.
+
+    `gif` (a gifs.Gif) is attached when it can be; the reply never waits on
+    it or fails for it.
+    """
     text = clamp(untag(text, extra_dids))
     if _dry():
-        return _write_dry(text, kind, extra_dids=extra_dids)
+        return _write_dry(text, kind, extra_dids=extra_dids, gif=gif)
 
     from atproto import models
     parent = models.ComAtprotoRepoStrongRef.Main(uri=parent_uri, cid=parent_cid)
     root = (models.ComAtprotoRepoStrongRef.Main(uri=root_uri, cid=root_cid)
             if root_uri and root_cid else parent)
+    embed = None
+    if gif is not None:
+        try:
+            embed = gif_embed(gif)
+        except Exception:
+            logger.exception("Failed to build GIF embed; replying without it")
     return _send_or_adopt(text, lambda: _client.send_post(
         text=text, facets=build_facets(text, extra_dids),
         reply_to=models.AppBskyFeedPost.ReplyRef(parent=parent, root=root),
+        embed=embed,
     ), parent_uri=parent_uri).uri
+
+
+def gif_uri(gif) -> str:
+    """The embed address Bluesky's app plays inline as a GIF.
+
+    The app only treats an external link as a GIF when it is on
+    media.tenor.com, the id ends AAAAC, and the size is given as hh/ww —
+    the same shape its own GIF picker writes.
+    """
+    return f"{gif.url}?hh={gif.height}&ww={gif.width}"
+
+
+# Thumbnails uploaded this run, by preview URL. A blob that a post already
+# references can be referenced again, so each still is uploaded once.
+_gif_thumbs: dict = {}
+
+
+def gif_embed(gif):
+    """An external embed for a Tenor GIF, as Bluesky's GIF picker makes one.
+
+    The still is only the placeholder shown before the GIF plays; failing to
+    fetch it costs the thumbnail, never the GIF.
+    """
+    from atproto import models
+    thumb = _gif_thumbs.get(gif.thumb)
+    if thumb is None and gif.thumb:
+        try:
+            import httpx
+            response = httpx.get(gif.thumb, timeout=_http_timeout(),
+                                 follow_redirects=True)
+            response.raise_for_status()
+            thumb = _client.upload_blob(response.content).blob
+            _gif_thumbs[gif.thumb] = thumb
+        except Exception:
+            logger.warning("No thumbnail for %s", gif.url, exc_info=True)
+    return models.AppBskyEmbedExternal.Main(
+        external=models.AppBskyEmbedExternal.External(
+            uri=gif_uri(gif), title=gif.alt,
+            description=f"ALT: {gif.alt}", thumb=thumb))
 
 
 # A post can be published and still fail here. The request reaches Bluesky,

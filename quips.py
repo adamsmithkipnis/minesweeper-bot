@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import random
 
+import gifs
+
 QUIPS = {
     # Regular boards (A-I, 1-9)
     "A1": ["A1. Top-notch choice.",
@@ -144,3 +146,20 @@ def pick(coord: str, rng=None) -> str:
     _last[key] = line
     return line
 
+
+_last_gif: dict = {}
+
+
+def pick_gif(key: str, rng=None):
+    """A GIF for `key` (a square, or gifs.CHECK), or None when it has none.
+
+    Rotates like the text lines: never the one this square got last time.
+    """
+    key = (key or "").strip().upper()
+    choices = gifs.GIFS.get(key)
+    if not choices:
+        return None
+    fresh = [g for g in choices if g != _last_gif.get(key)] or choices
+    gif = (rng or random).choice(fresh)
+    _last_gif[key] = gif
+    return gif
