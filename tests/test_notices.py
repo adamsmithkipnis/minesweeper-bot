@@ -53,7 +53,49 @@ class OpenCellVotes(unittest.TestCase):
         self.assertFalse(votes.is_actionable("good luck everyone", 11, 11))
 
 
+class FlagsOnOpenCells(unittest.TestCase):
+    """17 December: a player asked for a reply when a move names a cell that
+    has already been dealt with, to catch typos. A flag on an open cell was
+    dropped without a word."""
+    OPEN = {"F6", "A1", "C17"}
+
+    def found(self, *replies):
+        return [(r.did, cells) for r, cells in
+                votes.flags_on_open_cells(list(replies), self.OPEN, 18, 18)]
+
+    def test_a_flag_on_an_open_cell_is_reported(self):
+        self.assertEqual(self.found(reply("a", "D16\nFlag C17, B16")),
+                         [("a", ["C17"])])
+
+    def test_a_flag_on_a_hidden_cell_is_not(self):
+        self.assertEqual(self.found(reply("a", "flag B16")), [])
+
+    def test_opening_an_open_cell_is_left_to_the_vote_notice(self):
+        self.assertEqual(self.found(reply("a", "F6")), [])
+
+    def test_unflagging_an_open_cell_is_not_reported(self):
+        self.assertEqual(self.found(reply("a", "unflag F6")), [])
+
+    def test_one_entry_per_player_naming_every_open_cell(self):
+        first = reply("a", "flag F6", "2026-10-15T04:00:00+00:00")
+        later = reply("a", "flag A1", "2026-10-15T04:05:00+00:00")
+        [(who, cells)] = [(r, c) for r, c in votes.flags_on_open_cells(
+            [later, first], self.OPEN, 18, 18)]
+        self.assertIs(who, later)
+        self.assertEqual(cells, ["A1", "F6"])
+
+
 class Wording(unittest.TestCase):
+    def test_the_flag_notice_names_the_cells_and_fits(self):
+        one = main.build_flag_open_cell_reply(["C17"])
+        many = main.build_flag_open_cell_reply(["A1", "B2", "C3", "D4"])
+        self.assertIn("C17 is already open", one)
+        self.assertIn("A1, B2 and C3 are already open", many)
+        self.assertNotIn("D4", many)
+        for text in (one, many):
+            self.assertIn("newest board post", text)
+            self.assertLessEqual(len(text.encode()), 300)
+
     def test_notices_fit_a_post_and_name_the_fix(self):
         open_cell = main.build_open_cell_reply("F6")
         stale = main.build_stale_post_reply()
@@ -114,6 +156,16 @@ class Sending(unittest.TestCase):
         text, kw = self.sent[0]
         self.assertIn("F6 is already open", text)
         self.assertEqual(kw["parent_uri"], replies[0].uri)
+
+    def test_a_flag_on_an_open_cell_is_answered_once(self):
+        state = self.state()
+        replies = [reply("a", "flag F6")]
+        for _ in range(3):
+            main._explain_uncounted_replies(state, replies, {"F6"})
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("F6 is already open, so there's nothing to flag",
+                      self.sent[0][0])
+        self.assertEqual(self.sent[0][1]["parent_uri"], replies[0].uri)
 
     def test_a_failed_post_is_retried_next_tick(self):
         state = self.state()
