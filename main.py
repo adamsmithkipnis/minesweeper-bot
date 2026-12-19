@@ -1881,25 +1881,42 @@ def _notify_stale_post_replies(state: game.GameState, budget: int) -> int:
     return sent
 
 
-_ENDED_LOOKBACK = 3     # finished boards whose posts are still answered
+_ENDED_LOOKBACK = 3     # finished boards whose posts are always answered
+_ENDED_WINDOW = timedelta(hours=72)   # and any older one that ended this recently
+_ENDED_MAX_BOARDS = 12  # a hard stop on how far back the window may reach
 _ENDED_SIZE = 26        # the biggest board; an old board's size isn't kept
 
 
-def _ended_board_posts(state: game.GameState) -> list:
-    """[(post, went_stale)] for the board posts of the last few finished
-    boards, newest first.
+def _ended_board_posts(state: game.GameState,
+                       now: datetime | None = None) -> list:
+    """[(post, went_stale)] for the board posts of recently finished boards,
+    newest first.
 
     Only the current board's posts were ever checked for late replies, so on
     2 November an E1 and a J10 sent to Board 105's Turn 14, hours after that
     board ended, got no answer. A post went stale when the next post of its
     board went up; the board's last post, its game-over post, was never live
     for moves at all.
+
+    The last _ENDED_LOOKBACK boards are always covered, and so is any older
+    board that ended within _ENDED_WINDOW. Counting boards alone was not
+    enough: on 16 December "D16 / Flag C17, B16" went to Massive Monday's
+    Turn 22, 40 hours after that board ended, but three 11x11 boards had come
+    and gone since, so it was one board past the lookback and got no answer.
     """
+    now = now or datetime.now(timezone.utc)
     found = []
-    for game_id in range(state.game_id - 1,
-                         max(0, state.game_id - 1 - _ENDED_LOOKBACK), -1):
+    for back, game_id in enumerate(
+            range(state.game_id - 1,
+                  max(0, state.game_id - 1 - _ENDED_MAX_BOARDS), -1)):
         posts = [p for p in db.get_posts(game_id)
                  if p["kind"] in ("turn", "newgame", "gameover")]
+        if not posts:
+            continue
+        if back >= _ENDED_LOOKBACK:
+            ended = _as_utc(posts[0]["created_at"])     # newest first
+            if ended is None or now - ended > _ENDED_WINDOW:
+                break
         newer = None
         for post in posts:                              # newest first
             went_stale = _as_utc((newer or post)["created_at"])
