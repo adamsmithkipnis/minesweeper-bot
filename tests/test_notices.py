@@ -8,6 +8,7 @@ Either fault alone dropped the vote, and the bot said nothing about either.
 import os
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 
 from helpers import config, db, game, main, votes
 
@@ -262,12 +263,61 @@ class Sending(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertIn("That board has ended", self.sent[0][0])
 
+    def seed_board_ended_ago(self, game_id, hours):
+        """A one-turn board `game_id` whose game-over post went up `hours`
+        ago, by the real clock the lookback window is judged on."""
+        end = datetime.now(timezone.utc) - timedelta(hours=hours)
+        for uri, kind, when in (
+                (f"at://bot/b{game_id}t1", "newgame", end - timedelta(hours=1)),
+                (f"at://bot/b{game_id}end", "gameover", end)):
+            db.record_post(uri, kind, game_id=game_id)
+            with db._connect() as conn:
+                conn.execute("UPDATE posts SET created_at = ? WHERE uri = ?",
+                             (when.strftime("%Y-%m-%d %H:%M:%S"), uri))
+
     def test_boards_past_the_lookback_are_not_asked_about(self):
         db.record_post("at://bot/ancient", "turn",
                        game_id=7 - 1 - main._ENDED_LOOKBACK)
+        with db._connect() as conn:
+            conn.execute("UPDATE posts SET created_at = ? WHERE uri = ?",
+                         ("2026-10-01 00:00:00", "at://bot/ancient"))
         self.seed_posts()
         main._notify_stale_post_replies(self.state(), 10)
         self.assertNotIn("at://bot/ancient", self.asked_notified[0])
+
+    def test_a_board_past_the_lookback_that_ended_recently_is_answered(self):
+        # 16 December: "D16 / Flag C17, B16" went to Massive Monday's Turn 22
+        # 40 hours after it ended. Three short boards had finished since, so
+        # it was one board past the lookback, and nothing answered it.
+        for game_id, hours in ((6, 4), (5, 15), (4, 26), (3, 38)):
+            self.seed_board_ended_ago(game_id, hours)
+        self.seed_posts()
+        late = reply("pixelrory", "D16\nFlag C17, B16",
+                     (datetime.now(timezone.utc) - timedelta(hours=1))
+                     .isoformat())
+        self.notified["at://bot/b3t1"] = [late]
+        main._notify_stale_post_replies(self.state(), 10)
+        self.assertEqual([kw["parent_uri"] for _, kw in self.sent], [late.uri])
+        self.assertIn("That board has ended", self.sent[0][0])
+
+    def test_a_board_past_the_lookback_that_ended_long_ago_is_not(self):
+        for game_id, hours in ((6, 4), (5, 15), (4, 26), (3, 100)):
+            self.seed_board_ended_ago(game_id, hours)
+        self.seed_posts()
+        main._notify_stale_post_replies(self.state(), 10)
+        self.assertNotIn("at://bot/b3t1", self.asked_notified[0])
+        self.assertIn("at://bot/b4t1", self.asked_notified[0])
+
+    def test_the_window_never_reaches_past_the_hard_stop(self):
+        self.seed_posts()
+        state = self.state()
+        state.game_id = main._ENDED_MAX_BOARDS + 10
+        for back in range(main._ENDED_MAX_BOARDS + 3):
+            self.seed_board_ended_ago(state.game_id - 1 - back, 1)
+        uris = {p["uri"] for p, _ in main._ended_board_posts(state)}
+        oldest = state.game_id - main._ENDED_MAX_BOARDS
+        self.assertIn(f"at://bot/b{oldest}end", uris)
+        self.assertNotIn(f"at://bot/b{oldest - 1}end", uris)
 
     def test_the_live_post_is_never_called_stale(self):
         self.seed_posts()
