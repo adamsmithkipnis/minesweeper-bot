@@ -603,6 +603,19 @@ def build_open_cell_reply(coord: str) -> str:
         tags=[config.REPLY_HASHTAG])
 
 
+def build_flag_open_cell_reply(coords: list) -> str:
+    """Say why a flag on an already-open cell did nothing."""
+    named = coords[:3]
+    cells = (named[0] if len(named) == 1
+             else ", ".join(named[:-1]) + " and " + named[-1])
+    verb = "is" if len(named) == 1 else "are"
+    return _with_tags(
+        f"🚩 {cells} {verb} already open, so there's nothing to flag there. "
+        f"Flags go on hidden cells (a ? on the board): check the coordinate "
+        f"and reply again on the newest board post.",
+        tags=[config.REPLY_HASHTAG])
+
+
 def build_one_cell_reply(coord: str, listed: list) -> str:
     """Say a reply naming several cells counted as its first hidden one."""
     shown = listed[:6]
@@ -1765,6 +1778,20 @@ def _notify_list_votes(state: game.GameState, replies: list,
     return sent
 
 
+def _notify_flags_on_open_cells(state: game.GameState, replies: list,
+                                already_open: set, budget: int) -> int:
+    """Tell players whose flag named a cell that is already open."""
+    sent = 0
+    for reply, coords in votes.flags_on_open_cells(replies, already_open,
+                                                   state.rows, state.cols):
+        if sent >= budget:
+            break
+        if _send_notice(state, reply, build_flag_open_cell_reply(coords),
+                        "flagopen"):
+            sent += 1
+    return sent
+
+
 def _notify_returning_players(state: game.GameState, post_uri: str) -> None:
     """Reply to each player whose bench ends with the post just made.
 
@@ -1917,6 +1944,9 @@ def _explain_uncounted_replies(state: game.GameState, replies: list,
             state, replies, already_open, _NOTICE_LIMIT)
         if left > 0:
             left -= _notify_list_votes(state, replies, already_open, left)
+        if left > 0:
+            left -= _notify_flags_on_open_cells(state, replies, already_open,
+                                                left)
         if left > 0:
             _notify_stale_post_replies(state, left)
     except Exception:

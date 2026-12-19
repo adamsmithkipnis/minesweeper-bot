@@ -489,6 +489,32 @@ def collect_flag_changes(replies: list, resolved: set, rows: int, cols: int,
     return flags, unflags, ignored
 
 
+def flags_on_open_cells(replies: list, resolved: set, rows: int,
+                        cols: int) -> list:
+    """[(reply, [coords])] for players who asked to flag a cell already open.
+
+    `collect_flag_changes` drops those requests, rightly: a flag on a
+    revealed cell is a misreading, not a prediction. But dropped without a
+    word it looks like being ignored, and the likeliest cause is a typo for
+    a hidden cell next door. One entry per account, their latest such reply,
+    naming every open cell they asked for, in board order.
+    """
+    found = {}
+    for reply in sorted(replies, key=lambda r: r.created_at or ""):
+        flagged, _ = parse_flags(reply.text, rows, cols)
+        open_cells = flagged & resolved
+        if not open_cells:
+            continue
+        cells = found.get(reply.did, (None, set()))[1] | open_cells
+        found[reply.did] = (reply, cells)
+    return [(reply, sorted(cells, key=_board_order))
+            for reply, cells in found.values()]
+
+
+def _board_order(coord: str) -> tuple:
+    return (coord[0], int(coord[1:]))
+
+
 @dataclass
 class VoteResult:
     coord: str
