@@ -43,6 +43,11 @@ class Picking(unittest.TestCase):
         self.assertEqual(quips.pick("D4"), "")
         self.assertEqual(quips.pick(""), "")
 
+    def test_e3_is_a_show(self):
+        # 17 December: a player opened E3 and answered with a G4TV
+        # "E3 2011 Live" GIF, the K9 "woof woof" all over again.
+        self.assertIn(quips.pick("E3"), quips.QUIPS["E3"])
+
     def test_k9_barks(self):
         self.assertIn(quips.pick("k9"), quips.QUIPS["K9"])
 
