@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.blocking import BlockingScheduler
@@ -1162,6 +1162,7 @@ def next_tier(previous: game.GameState | None,
 
 _MASSIVE_DATE = "massive_last_date"
 _MASSIVE_RESUME = "massive_resume_tier"
+_MASSIVE_MAKEUP = "massive_makeup_date"
 _DAY_NAMES_LONG = {"mon": "Monday", "tue": "Tuesday", "wed": "Wednesday",
                    "thu": "Thursday", "fri": "Friday", "sat": "Saturday",
                    "sun": "Sunday"}
@@ -1197,6 +1198,22 @@ def massive_board_for(when: datetime) -> tuple | None:
             or config.MASSIVE_DAY not in _DAYS):
         return None
     local = when.astimezone(_leaderboard_tz())
+
+    # A missed day can be made up without temporarily moving the whole
+    # weekly schedule.  The setting holds the local date that was missed so
+    # the board keeps that week's size, and _start_new_game consumes it only
+    # after the replacement board exists.
+    makeup = db.get_setting(_MASSIVE_MAKEUP).strip()
+    if makeup:
+        try:
+            missed = date.fromisoformat(makeup)
+        except ValueError:
+            logger.warning("Ignoring invalid %s setting: %r",
+                           _MASSIVE_MAKEUP, makeup)
+        else:
+            week = min((missed.day - 1) // 7, len(config.MASSIVE_BOARDS) - 1)
+            return config.MASSIVE_BOARDS[week]
+
     if _DAYS[local.weekday()] != config.MASSIVE_DAY:
         return None
     # ISO dates compare correctly as text.
@@ -2647,6 +2664,7 @@ def _start_new_game(now: datetime | None = None) -> None:
     previous = db.load_state()
     game_id = (previous.game_id + 1) if previous else 1
     now = now or datetime.now(timezone.utc)
+    makeup = db.get_setting(_MASSIVE_MAKEUP).strip()
     massive = massive_board_for(now)
     if massive:
         rows, cols, mines = massive
@@ -2678,6 +2696,8 @@ def _start_new_game(now: datetime | None = None) -> None:
             db.set_setting(
                 _MASSIVE_DATE,
                 now.astimezone(_leaderboard_tz()).date().isoformat())
+            if makeup:
+                db.set_setting(_MASSIVE_MAKEUP, "")
         except Exception:
             logger.exception("Failed to record the big board's date")
     try:

@@ -185,9 +185,20 @@ else:
     print(f"schedule: every {names[day]}, sizes {' → '.join(sizes)}")
     try:
         last = db.get_setting("massive_last_date") or "never"
+        makeup = db.get_setting("massive_makeup_date")
     except Exception as exc:
         last = f"unknown ({exc})"
+        makeup = ""
     print(f"last run: {last}")
+    if makeup:
+        try:
+            missed = datetime.fromisoformat(makeup).date()
+            rung = config.MASSIVE_BOARDS[
+                min((missed.day - 1) // 7, len(sizes) - 1)]
+            print(f"makeup:   next board — {rung[0]}x{rung[1]}, {rung[2]} mines "
+                  f"(missed {missed:%a %b %-d})")
+        except ValueError:
+            print(f"makeup:   invalid date {makeup!r}")
     tz = ZoneInfo(config.LEADERBOARD_TZ)
     today = datetime.now(tz).date()
     ahead = (day - today.weekday()) % 7

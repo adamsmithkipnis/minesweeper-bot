@@ -121,6 +121,16 @@ class WhenItRuns(_Config):
             main.massive_board_for(MONDAYS[0] + timedelta(days=1)))
         self.assertEqual(main.massive_name(), "Massive Tuesday")
 
+    def test_a_missed_monday_can_run_as_the_next_board(self):
+        db.set_setting("massive_makeup_date", "2026-12-21")
+        tuesday = datetime(2026, 12, 22, 14, tzinfo=PACIFIC)
+        self.assertEqual(main.massive_board_for(tuesday), (22, 22, 77))
+
+    def test_an_invalid_makeup_date_does_not_change_the_schedule(self):
+        db.set_setting("massive_makeup_date", "not-a-date")
+        tuesday = datetime(2026, 12, 22, 14, tzinfo=PACIFIC)
+        self.assertIsNone(main.massive_board_for(tuesday))
+
 
 class WhatItIs(_Config):
     def test_a_big_board_is_recognised_by_its_size(self):
@@ -257,6 +267,21 @@ class StartingBoards(_Config):
         main._start_new_game(MONDAYS[0] + timedelta(days=2))
         self.assertFalse(main.is_massive(db.load_state()))
         self.assertEqual(db.get_setting("massive_last_date"), "")
+
+    def test_a_makeup_board_runs_once_then_returns_to_regular_boards(self):
+        db.set_setting("massive_makeup_date", "2026-12-21")
+        tuesday = datetime(2026, 12, 22, 14, tzinfo=PACIFIC)
+
+        main._start_new_game(tuesday)
+        big = db.load_state()
+        self.assertEqual((big.rows, big.cols, big.mine_count), (22, 22, 77))
+        self.assertEqual(db.get_setting("massive_makeup_date"), "")
+        self.assertEqual(db.get_setting("massive_last_date"), "2026-12-22")
+
+        big.status = game.CLEARED
+        db.save_state(big)
+        main._start_new_game(tuesday + timedelta(hours=1))
+        self.assertFalse(main.is_massive(db.load_state()))
 
 
 class ItFits(_Config):
